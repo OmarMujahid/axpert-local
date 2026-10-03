@@ -27,6 +27,40 @@ Only one unit has been tested. If yours differs, `axpert.py --scan` shows what i
 | Keeps recording when your computer is off | No | **Yes** — about 45 days on the ESP32, filled in when you reconnect |
 | Setup | 5 minutes | ~30 minutes, see [docs/esp32-bridge.md](docs/esp32-bridge.md) |
 
+## Hardware
+
+Two things flow through this setup: **data** from the inverter to the dashboard, and **power** to keep the bridge board running.
+
+```
+DATA:   inverter ──USB cable──▶ OTG adapter ──▶ ESP32-S3 (USB port) ──WiFi──▶ router ──▶ dashboard
+POWER:  inverter's AC socket ──▶ phone charger ──A-to-C cable──▶ ESP32-S3 (COM port)
+```
+
+With the USB route you only need the inverter's own USB cable and a Linux machine; everything below the first table is for the ESP32 bridge.
+
+### The energy system (tested setup)
+
+| Part | What it is | Why it matters here |
+|---|---|---|
+| **Inverter** — Axpert VM III 6000 (Voltronic; sold as Exideve) | 6 kVA off-grid hybrid, one solar input (MPPT), 48 V battery, 230 V output | Its control chip (an STM32) speaks PI30 on its **USB** port (used here), RS232/RJ45, and a BMS port |
+| **Battery** — Felicity Solar 48 V 100 Ah | LiFePO4, 16 cells, 5.12 kWh | Its **BMS** talks to the inverter, so it sets charge voltages and a charge limit that changes as it fills |
+| **Solar panels** | Feed the inverter's MPPT | Solar powers the house directly; the battery only takes or gives the difference |
+
+### What you add for the WiFi bridge (~$15–25)
+
+| Part | What it is | Its job |
+|---|---|---|
+| **ESP32-S3 board, 16 MB flash** (e.g. "N16R8", two USB-C ports labelled COM and USB) | WiFi chip: 2 cores at 240 MHz, 2.4 GHz WiFi | **USB host** for the inverter, serves readings over WiFi, keeps ~45 days of history in flash |
+| ↳ **COM** port | Goes through a USB-to-serial chip (e.g. CH343) | **Power in**, plus flashing and logs |
+| ↳ **USB** port | The S3's own USB, wired straight to the chip | Switched to **host mode** by the firmware: powers and talks to the inverter's USB port |
+| **USB-C OTG adapter** | USB-C plug → USB-A socket | Lets the inverter's normal USB cable plug into the board |
+| **Inverter's USB cable** | USB-A ↔ USB-B (printer style), usually in the box | The same cable you'd use with a laptop |
+| **5 V phone charger + USB-A → USB-C cable** | Plain power supply | Powers the board through COM. Use **A-to-C**: many of these boards lack the resistors a USB-C charger needs before it sends power, so a C-to-C cable leaves them dark |
+
+**Why an S3:** the inverter's port is a USB *device*, so something has to be the *host* — the role a laptop normally plays. The classic ESP32 has no USB host hardware; the S3 does.
+
+**Safety:** everything here is low voltage (USB, 5 V) and nothing goes inside the inverter. The board shares a ground with the inverter through the USB cable — one reason a cheap, replaceable board sits there instead of a laptop. Plug the charger into a socket the inverter powers so the bridge keeps reporting during blackouts.
+
 ## Quick start (USB)
 
 ```bash
