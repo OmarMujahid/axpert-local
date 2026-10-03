@@ -1,0 +1,4 @@
+# Lets members of plugdev talk to a Voltronic/Axpert inverter's USB port without sudo.
+# Matches only this one vendor/product ID, so no other HID device is affected.
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="0665", ATTRS{idProduct}=="5161", MODE="0660", GROUP="plugdev"
+SUBSYSTEM=="usb", ATTRS{idVendor}=="0665", ATTRS{idProduct}=="5161", MODE="0660", GROUP="plugdev"

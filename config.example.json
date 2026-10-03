@@ -1,0 +1,9 @@
+{
+  "port": 8770,
+  "bridge_url": null,
+  "bridge_token": null,
+  "battery_kwh": null,
+  "battery_reserve_percent": 20,
+  "battery_return_percent": 60,
+  "battery_cutoff_percent": 10
+}

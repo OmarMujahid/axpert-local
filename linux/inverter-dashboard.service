@@ -1,0 +1,13 @@
+# Installed by linux/install.sh, which fills in @REPO@.
+[Unit]
+Description=Local inverter dashboard
+After=network-online.target
+
+[Service]
+ExecStart=@REPO@/venv/bin/python @REPO@/dashboard.py
+WorkingDirectory=@REPO@
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,17 @@
+# local environment
+venv/
+__pycache__/
+
+# your settings, secrets and readings
+config.json
+history.csv
+events.csv
+bridge_state.json
+esp32/src/wifi_secrets.h
+esp32/src/bridge_secrets.h
+
+# ESP32 build output
+esp32/.pio/
+esp32/managed_components/
+esp32/sdkconfig
+esp32/sdkconfig.esp32s3
