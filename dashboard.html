@@ -78,6 +78,8 @@
   .pipe.rev { animation-direction: reverse; }
   @keyframes run { to { stroke-dashoffset: -20; } }
   @media (prefers-reduced-motion: reduce) { .pipe.on { animation: none; } }
+  @media (max-width: 560px) { .flow-card { display: none; } }
+  .node-s { font-size: 12.5px; fill: var(--faint); font-weight: 560; }
   .legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 13px; color: var(--muted); margin-top: 12px; }
   .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
 
@@ -113,6 +115,16 @@
   .stat:last-of-type { border-bottom: 0; }
   .stat b { font-size: 24px; font-weight: 680; letter-spacing: -0.02em; }
   .stat .u { font-size: 13.5px; color: var(--faint); margin-left: 4px; font-weight: 560; }
+  .gq-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+  .seg { display: inline-flex; background: var(--soft); border-radius: 9px; padding: 3px; }
+  .seg button { border: 0; background: none; font: inherit; font-size: 12.5px; color: var(--muted);
+                padding: 4px 10px; border-radius: 7px; cursor: pointer; }
+  .seg button.on { background: var(--card); color: var(--ink); box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+  .gq-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin: 6px 0 14px; }
+  .gq-stats div { background: var(--soft); border-radius: 10px; padding: 10px 12px; }
+  .gq-stats b { display: block; font-size: 19px; font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
+  .gq-stats span { font-size: 12px; color: var(--muted); }
+  .gq-label { font-size: 12px; color: var(--muted); margin: 10px 0 2px; }
   .small { color: var(--faint); font-size: 12.5px; margin: 12px 0 0; }
 
   /* ---- events ---- */
@@ -164,7 +176,6 @@
     <div class="brand">Home power</div>
     <div class="chips">
       <span class="chip"><i class="dot" id="conn-dot"></i><span id="conn-text">Connecting…</span></span>
-      <span class="chip" id="mode-pill">—</span>
       <span class="chip" id="updated">—</span>
     </div>
   </header>
@@ -177,7 +188,7 @@
   <div class="tiles" id="tiles"></div>
 
   <div class="row wide-left">
-    <div class="card">
+    <div class="card flow-card">
       <h2>Where your power is going</h2>
       <svg class="flow" viewBox="0 0 720 300" id="flow" role="img" aria-label="Power flow diagram"></svg>
       <div class="legend">
@@ -185,8 +196,8 @@
         <span><i style="background:var(--grid)"></i>Grid</span>
         <span><i style="background:var(--batt)"></i>Battery</span>
         <span><i style="background:var(--load)"></i>House</span>
-        <span>Moving dashes = power flowing</span>
       </div>
+      <p class="small" id="flow-note"></p>
     </div>
     <div class="card">
       <h2>Battery</h2>
@@ -211,7 +222,7 @@
 
   <div class="row two">
     <div class="card">
-      <h2>Solar vs house · watts · last 30 min</h2>
+      <h2>Solar vs house · watts · last 24 h</h2>
       <svg viewBox="0 0 480 170" id="chart-power" style="width:100%;height:auto;display:block"></svg>
       <div class="legend">
         <span><i style="background:var(--solar)"></i>Solar</span>
@@ -219,8 +230,9 @@
       </div>
     </div>
     <div class="card">
-      <h2>Battery charge · % · last 30 min</h2>
+      <h2>Battery · % · last 24 h</h2>
       <svg viewBox="0 0 480 170" id="chart-soc" style="width:100%;height:auto;display:block"></svg>
+      <div class="legend" id="soc-legend"></div>
     </div>
   </div>
 
@@ -232,6 +244,28 @@
       <span><i style="background:var(--load)"></i>House used</span>
       <span id="day-month"></span>
     </div>
+  </div>
+
+  <div class="card" style="margin-bottom:16px">
+    <div class="gq-head">
+      <h2>Grid quality</h2>
+      <div class="seg" id="gq-range">
+        <button data-h="24" class="on">24 h</button><button data-h="72">3 days</button><button data-h="168">7 days</button>
+      </div>
+    </div>
+    <div class="gq-stats" id="gq-stats"></div>
+    <div class="gq-label">When the grid was on</div>
+    <svg viewBox="0 0 960 44" id="gq-on" style="width:100%;height:auto;display:block"></svg>
+    <div class="legend" style="margin-top:4px">
+      <span><i style="background:var(--grid)"></i>On</span>
+      <span><i style="background:var(--bad);opacity:.55"></i>Cut</span>
+      <span><i style="background:var(--soft);outline:1px solid var(--line)"></i>Not recorded</span>
+    </div>
+    <div class="gq-label">Voltage · V <span style="color:var(--faint)">— shaded = lowest to highest in each 5 min · normal 207–253 V</span></div>
+    <svg viewBox="0 0 960 170" id="gq-v" style="width:100%;height:auto;display:block"></svg>
+    <div class="gq-label">Frequency · Hz <span style="color:var(--faint)">— normal 49.5–50.5 Hz · dips below 49 mean the grid is overloaded</span></div>
+    <svg viewBox="0 0 960 130" id="gq-hz" style="width:100%;height:auto;display:block"></svg>
+    <p class="small" id="gq-note"></p>
   </div>
 
   <details id="tech">
@@ -274,6 +308,8 @@ function fmtHours(h) {
   const w = Math.floor(h), m = Math.round((h - w) * 60);
   return m ? `${w} h ${m} min` : `${w} h`;
 }
+// for estimates: whole hours once it's long, so it doesn't look more exact than it is
+function approxHours(h) { return h >= 3 ? `${Math.round(h)} h` : fmtHours(h); }
 function energy(wh) {
   return wh >= 1000 ? [(wh / 1000).toFixed(2), "kWh"] : [Math.round(wh), "Wh"];
 }
@@ -304,8 +340,16 @@ function sentence(s) {
     sub += " No grid power is reaching the inverter.";
   } else if (s.mode === "L") {
     head = "The grid is powering your house.";
-    sub = solar > 20 ? `Solar is chipping in ${W(solar)} W. Your house is using ${W(load)} W.`
-                     : `Your house is using ${W(load)} W. Solar isn't producing right now.`;
+    // in line mode the panels can only charge the battery; the house is on the grid
+    const gb = s.grid_to_batt_w >= 30 ? s.grid_to_batt_w : 0;
+    sub = `Your house is using ${W(load)} W from the grid. ` + (
+      solar > 20 ? `Solar's ${W(solar)} W goes into the battery${gb ? `, and the grid tops it up with ~${W(gb)} W` : ""}.`
+      : gb ? `No sun, so the grid is charging the battery at ~${W(gb)} W.` : "Solar isn't producing right now.");
+    const c = s.config || {};
+    if (c.battery_return_percent && s.battery_soc < c.battery_return_percent)
+      sub += s.battery_direction === "charging"
+        ? ` Back to battery once it's refilled to ${c.battery_return_percent}%.`
+        : ` Back to battery once it reaches ${c.battery_return_percent}%.`;
   } else {
     head = "Running on solar and battery — the grid is ready as backup.";
     sub = `Your house is using ${W(load)} W. Solar is making ${W(solar)} W.`;
@@ -315,10 +359,16 @@ function sentence(s) {
 }
 
 function battLine(s) {
-  const h = s.runtime_hours, w = W(Math.abs(s.battery_w));
-  if (s.battery_direction === "charging")
-    return h !== null && h < 0 ? `Charging at ${w} W <span>· full in about ${fmtHours(-h)}</span>`
-                               : `Charging at ${w} W`;
+  const h = s.runtime_hours;
+  if (s.battery_direction === "charging") {
+    const both = s.mode === "L" && s.solar_w > 20 && s.grid_to_batt_w >= 30;
+    const split = both ? ` (${W(s.solar_w)} solar + ~${W(s.grid_to_batt_w)} grid, 1-min avg)`
+      : s.mode === "L" && s.grid_to_batt_w >= 30 ? " from the grid" : s.solar_w > 20 ? " from solar" : "";
+    const w = both ? "~" + W(s.solar_w + s.grid_to_batt_w) : W(Math.abs(s.battery_w));
+    return h !== null && h < 0 ? `Charging at ${w} W${split} <span>· ${s.charge_target < 100 ? `${s.charge_target}% in about ${fmtHours(-h)}, then back to battery` : `full in about ${fmtHours(-h)}`}</span>`
+                               : `Charging at ${w} W${split}`;
+  }
+  const w = W(Math.abs(s.battery_w));
   if (s.battery_direction === "discharging")
     return h !== null && h > 0 ? `About <b>${fmtHours(h)}</b> ${s.grid_on ? "until the grid takes over" : "left"} <span>· draining at ${w} W</span>`
                                : `Draining at ${w} W`;
@@ -336,10 +386,13 @@ function checks(s) {
   else if (s.temp_c >= 55) push("warn", "Getting warm", `Heatsink is ${s.temp_c}°C.`);
   if (s.load_percent >= 90) push("bad", "Nearly overloaded", `${s.load_percent}% of what it can deliver.`);
   else if (s.load_percent >= 75) push("warn", "Heavy load", `${s.load_percent}% of capacity.`);
-  if (s.battery_soc <= 20 && s.battery_direction === "discharging")
+  const reserve = s.config?.battery_reserve_percent ?? 20, floor = s.config?.battery_cutoff_percent ?? 10;
+  if (s.battery_soc <= floor + 10 && s.battery_direction === "discharging")
     push("bad", "Battery is low", `${s.battery_soc}% left and still draining.`);
-  else if (s.battery_soc <= 40 && s.battery_direction === "discharging")
-    push("warn", "Battery getting low", `Down to ${s.battery_soc}%.`);
+  else if (s.battery_soc <= reserve && s.battery_direction === "discharging")
+    push("warn", "Battery getting low",
+      s.grid_on ? `Down to ${s.battery_soc}% — the grid should have taken over at ${reserve}%. Check program 12 on the screen.`
+                : `Down to ${s.battery_soc}% with no grid. It shuts off at ${floor}%.`);
   const drift = s.slow?.clock_drift_seconds;
   if (drift !== undefined && Math.abs(drift) > 3600)
     push("warn", "Inverter clock is wrong", `Off by ${fmtHours(Math.abs(drift) / 3600)}, so its daily history is misdated.`);
@@ -362,12 +415,13 @@ const NODES = {
   batt: { x: 545, y: 180, label: "Battery", colour: "var(--batt)" },
 };
 const NW = 155, NH = 92;
-function box(k, value) {
+function box(k, value, sub) {
   const n = NODES[k];
   return `<g><rect class="node" x="${n.x}" y="${n.y}" width="${NW}" height="${NH}" rx="14"/>
     <rect x="${n.x + 14}" y="${n.y + 18}" width="8" height="8" rx="2" fill="${n.colour}"/>
     <text class="node-t" x="${n.x + 30}" y="${n.y + 27}">${n.label}</text>
-    <text class="node-v" x="${n.x + 14}" y="${n.y + 64}">${value}</text></g>`;
+    <text class="node-v" x="${n.x + 14}" y="${n.y + (sub ? 58 : 64)}">${value}</text>
+    ${sub ? `<text class="node-s" x="${n.x + 14}" y="${n.y + 79}">${sub}</text>` : ""}</g>`;
 }
 function pipe(d, colour, on, rev) {
   return `<path class="pipe ${on ? "on" : ""} ${rev ? "rev" : ""}" d="${d}" style="${on ? `stroke:${colour}` : ""}"/>`;
@@ -375,25 +429,44 @@ function pipe(d, colour, on, rev) {
 function drawFlow(s) {
   const charging = s.battery_direction === "charging" && Math.abs(s.battery_w) > 5;
   const draining = s.battery_direction === "discharging" && Math.abs(s.battery_w) > 5;
+  const line = s.mode === "L";
+  // pipes are coloured by where the power comes from: on grid the house is fed
+  // by the grid, and the battery by solar (plus any grid top-up)
+  const battFrom = line && !(s.solar_w > 20) ? "var(--grid)" : charging ? "var(--solar)" : "var(--batt)";
+  const bw = s.battery_w > 0 ? `+${W(s.battery_w)} W` : `${W(s.battery_w)} W`;
   $("flow").innerHTML = [
     pipe("M 175 66 C 240 66, 240 130, 288 138", "var(--solar)", s.solar_w > 5),
     pipe("M 175 226 C 240 226, 240 160, 288 154", "var(--grid)", s.grid_on && s.grid_w > 5),
-    pipe("M 447 138 C 500 130, 505 66, 543 66", "var(--load)", s.load_w > 5),
-    pipe("M 447 154 C 500 160, 505 226, 543 226", "var(--batt)", charging || draining, draining),
+    pipe("M 447 138 C 500 130, 505 66, 543 66", line ? "var(--grid)" : "var(--load)", s.load_w > 5),
+    pipe("M 447 154 C 500 160, 505 226, 543 226", battFrom, charging || draining, draining),
     box("solar", `${W(s.solar_w)} W`),
-    box("grid", s.mode === "L" ? `${W(s.grid_w)} W` : s.grid_on ? "Ready" : "Off"),
+    box("grid", line ? `${W(s.grid_w)} W` : s.grid_on ? "Ready" : "Off"),
     box("inv", MODE_SHORT[s.mode] || s.mode_text),
     box("house", `${W(s.load_w)} W`),
-    box("batt", `${Math.round(s.battery_soc)}%`),
+    box("batt", Math.abs(s.battery_w) > 5 ? bw : "Idle", `${Math.round(s.battery_soc)}% full`),
   ].join("");
+  $("flow-note").textContent = line
+    ? (s.solar_w > 20 ? "On grid: the grid feeds the house directly, and solar can only charge the battery."
+                      : "On grid: the grid feeds the house directly.")
+    : "Moving dashes show which way power is flowing.";
 }
 
 // ---- charts ----
-function chart(el, series, yMax) {
-  const w = 480, h = 170, pad = { l: 40, r: 8, t: 10, b: 22 };
+function fit(el, h) {
+  const w = Math.max(280, Math.round(el.clientWidth || el.parentNode.clientWidth || 480));
+  el.setAttribute("viewBox", `0 0 ${w} ${h}`);
+  return w;
+}
+// round an axis top up to 1, 2 or 2.5, 5 × a power of ten so gridlines are round numbers
+function niceTop(v) {
+  const p = 10 ** Math.floor(Math.log10(v)), m = v / p;
+  return (m <= 1 ? 1 : m <= 2 ? 2 : m <= 2.5 ? 2.5 : m <= 5 ? 5 : 10) * p;
+}
+function chart(el, series, yMax, labels) {
+  const h = 170, w = fit(el, h), pad = { l: 40, r: 8, t: 10, b: 22 };
   const iw = w - pad.l - pad.r, ih = h - pad.t - pad.b;
   const n = Math.max(...series.map(s => s.data.length), 2);
-  const top = yMax || Math.max(10, ...series.flatMap(s => s.data)) * 1.15;
+  const top = yMax || niceTop(Math.max(10, ...series.flatMap(s => s.data.filter(v => v != null))) * 1.05);
   const x = i => pad.l + (i / (n - 1)) * iw, y = v => pad.t + ih - (Math.min(v, top) / top) * ih;
   let g = "";
   for (let k = 0; k <= 4; k++) {
@@ -402,26 +475,46 @@ function chart(el, series, yMax) {
           <text x="${pad.l - 8}" y="${yy + 4}" text-anchor="end" font-size="10" fill="var(--faint)">${Math.round(val)}</text>`;
   }
   for (const s of series) {
-    if (s.data.length < 2) continue;
-    const pts = s.data.map((v, i) => `${x(i).toFixed(1)},${y(v).toFixed(1)}`);
-    g += `<polygon points="${x(0)},${pad.t + ih} ${pts.join(" ")} ${x(s.data.length - 1)},${pad.t + ih}"
-            fill="${s.colour}" fill-opacity=".08"/>
-          <polyline points="${pts.join(" ")}" fill="none" stroke="${s.colour}" stroke-width="2.2"
-            stroke-linejoin="round" stroke-linecap="round"/>`;
+    for (const run of runsOf(s.data)) {
+      if (run.length < 2) continue;
+      const pts = run.map(i => `${x(i).toFixed(1)},${y(s.data[i]).toFixed(1)}`);
+      g += `<polygon points="${x(run[0])},${pad.t + ih} ${pts.join(" ")} ${x(run[run.length - 1])},${pad.t + ih}"
+              fill="${s.colour}" fill-opacity=".08"/>
+            <polyline points="${pts.join(" ")}" fill="none" stroke="${s.colour}" stroke-width="2"
+              stroke-linejoin="round" stroke-linecap="round"/>`;
+    }
   }
-  g += `<text x="${pad.l}" y="${h - 5}" font-size="10" fill="var(--faint)">30 min ago</text>
-        <text x="${w - pad.r}" y="${h - 5}" font-size="10" fill="var(--faint)" text-anchor="end">now</text>`;
+  for (const m of s_marks(series)) g += m(x, y, pad, w);
+  g += timeAxis(labels || [], pad, w, h);
   el.innerHTML = g;
 }
+// indices split into runs, so gaps (no data) break the line instead of bridging it
+function runsOf(data) {
+  const runs = []; let cur = [];
+  data.forEach((v, i) => { if (v != null) cur.push(i); else if (cur.length) { runs.push(cur); cur = []; } });
+  if (cur.length) runs.push(cur);
+  return runs;
+}
+function s_marks(series) { return series.flatMap(s => s.marks || []); }
+// time labels along the bottom, thinned to fit the width
+function timeAxis(labels, pad, w, h) {
+  const n = labels.length;
+  if (!n) return "";
+  const iw = w - pad.l - pad.r, every = Math.max(1, Math.ceil(n / Math.max(2, Math.floor(iw / 70))));
+  let g = "";
+  for (let i = 0; i < n - every / 2; i += every)
+    g += `<text x="${pad.l + i / Math.max(1, n - 1) * iw}" y="${h - 5}" font-size="11" fill="var(--faint)">${labels[i]}</text>`;
+  return g + `<text x="${w - pad.r}" y="${h - 5}" font-size="11" fill="var(--faint)" text-anchor="end">now</text>`;
+}
 function dayChart(el, days) {
-  const w = 960, h = 200, pad = { l: 44, r: 8, t: 10, b: 30 };
+  const h = 200, w = fit(el, h), pad = { l: 44, r: 8, t: 10, b: 30 };
   const iw = w - pad.l - pad.r, ih = h - pad.t - pad.b;
   if (!days.length) { el.innerHTML = `<text x="10" y="24" font-size="13" fill="var(--faint)">Reading the inverter's daily counters…</text>`; return; }
-  const top = Math.max(100, ...days.map(d => Math.max(d.solar_wh, d.load_wh))) * 1.12;
+  const top = niceTop(Math.max(100, ...days.map(d => Math.max(d.solar_wh, d.load_wh))) * 1.05);
   const slot = iw / days.length, bw = Math.min(18, slot / 2.8);
   let g = "";
-  for (let k = 0; k <= 3; k++) {
-    const yy = pad.t + (ih / 3) * k, val = top - (top / 3) * k;
+  for (let k = 0; k <= 4; k++) {
+    const yy = pad.t + (ih / 4) * k, val = top - (top / 4) * k;
     g += `<line x1="${pad.l}" y1="${yy}" x2="${w - pad.r}" y2="${yy}" stroke="var(--line)"/>
           <text x="${pad.l - 8}" y="${yy + 4}" text-anchor="end" font-size="11" fill="var(--faint)">${val >= 1000 ? (val / 1000).toFixed(1) + "k" : Math.round(val)}</text>`;
   }
@@ -432,7 +525,9 @@ function dayChart(el, days) {
       g += `<rect x="${(cx + off - bw / 2).toFixed(1)}" y="${(pad.t + ih - bh).toFixed(1)}" width="${bw.toFixed(1)}"
               height="${bh.toFixed(1)}" rx="3" fill="${colour}"><title>${d.date}: ${W(val)} Wh</title></rect>`;
     }
-    g += `<text x="${cx.toFixed(1)}" y="${h - 10}" text-anchor="middle" font-size="11" fill="var(--faint)">${d.label}</text>`;
+    // day number, with the month on the first bar and whenever it changes
+    const mon = d.date.split(" ").pop(), showMon = i === 0 || mon !== days[i - 1].date.split(" ").pop();
+    g += `<text x="${cx.toFixed(1)}" y="${h - 10}" text-anchor="middle" font-size="11" fill="var(--faint)">${d.label}${showMon ? " " + mon : ""}</text>`;
   });
   g += `<text x="4" y="${h - 10}" font-size="11" fill="var(--faint)">Wh</text>`;
   el.innerHTML = g;
@@ -451,23 +546,27 @@ function render(s) {
   const br = s.slow?.bridge;
   $("conn-dot").className = "dot";
   $("conn-text").innerHTML = s.source === "esp32" ? "<b>Live</b> · via ESP32 WiFi" : "<b>Live</b> · via USB";
-  $("mode-pill").innerHTML = `<b>${MODE_SHORT[s.mode] || s.mode_text}</b>`;
 
   const [head, sub] = sentence(s);
   $("headline").textContent = head;
   $("subline").textContent = sub;
 
-  const h = s.runtime_hours;
-  const battNote = s.battery_direction === "discharging" && h > 0 ? `≈ ${fmtHours(h)} ${s.grid_on ? "before grid" : "left"}`
-                 : s.battery_direction === "charging" ? `Charging · ${s.battery_v.toFixed(1)} V`
-                 : `Idle · ${s.battery_v.toFixed(1)} V`;
+  const h = s.runtime_hours, cut = s.blackout_hours;
+  const battNote = !s.grid_on ? (h > 0 ? `≈ ${fmtHours(h)} left` : s.battery_direction === "charging" ? "Charging from solar" : "Idle")
+                 : cut != null ? (s.battery_direction === "charging" && h < 0
+                     ? `${s.charge_target}% in ${fmtHours(-h)} · ~${approxHours(cut)} if the grid cuts`
+                     : `Lasts ~${approxHours(cut)} if the grid cuts`)
+                 : s.battery_direction === "charging" ? `Charging to ${s.charge_target}%` : "Idle";
   $("tiles").innerHTML = [
     tile("Solar", "var(--solar)", W(s.solar_w), "W",
       s.solar_w > 5 ? `${s.pv_v.toFixed(0)} V from the panels` : "Not producing right now", s.solar_w <= 5),
-    tile("House using", "var(--load)", W(s.load_w), "W", `${s.load_percent}% of inverter capacity`, s.load_w <= 5),
+    tile("House using", "var(--load)", W(s.load_w), "W",
+      `${energy(s.energy_today.load_wh).join(" ")} so far today`, s.load_w <= 5),
     tile("Battery", "var(--batt)", Math.round(s.battery_soc), "%", battNote, false),
     s.mode === "L"
-      ? tile("Grid", "var(--grid)", W(s.grid_w), "W", `Powering the house · ${s.grid_v.toFixed(0)} V`, false)
+      ? tile("Grid", "var(--grid)", W(s.grid_w), "W",
+          s.grid_to_batt_w >= 30 ? `${W(s.load_w)} W house · ~${W(s.grid_to_batt_w)} W battery · ${s.grid_v.toFixed(0)} V`
+                                : `Powering the house · ${s.grid_v.toFixed(0)} V`, false)
       : s.grid_on
       ? tile("Grid", "var(--grid)", "Ready", "", `${s.grid_v.toFixed(0)} V · backup, not in use`, false)
       : tile("Grid", "var(--grid)", "Off", "", "Blackout, or switch off", true),
@@ -478,47 +577,52 @@ function render(s) {
   const soc = Math.round(s.battery_soc), kwh = s.config?.battery_kwh;
   const bar = $("soc-bar");
   bar.style.width = soc + "%";
-  bar.style.background = soc <= 20 ? "var(--bad)" : soc <= 40 ? "var(--warn)" : "var(--batt)";
+  const c = s.config || {};
+  bar.style.background = soc <= (c.battery_cutoff_percent ?? 10) + 10 ? "var(--bad)"
+                       : soc <= (c.battery_reserve_percent ?? 40) ? "var(--warn)" : "var(--batt)";
   $("soc-text").textContent = soc + "%";
   $("batt-kwh").textContent = kwh ? `${(kwh * soc / 100).toFixed(1)} of ${kwh} kWh` : "";
-  const c = s.config || {};
-  $("batt-note").innerHTML = battLine(s) + (c.battery_return_percent
-    ? `<br><span>Grid takes over at ${c.battery_reserve_percent}% · back to battery at ${c.battery_return_percent}% · blackout floor ${c.battery_cutoff_percent}%</span>` : "");
+  $("batt-note").innerHTML = battLine(s)
+    + (s.grid_on && cut != null ? `<br><b>If the grid cuts now:</b> about ${approxHours(cut)} <span>· at your usual ${W(s.typical_load_w)} W, down to ${c.battery_cutoff_percent}%</span>` : "")
+    + (c.battery_return_percent
+    ? `<br><span>Grid takes over below ${c.battery_reserve_percent}% · back to battery at ${c.battery_return_percent}% · in a blackout it runs down to ${c.battery_cutoff_percent}%</span>` : "");
 
   const ICON = { ok: "✓", warn: "!", bad: "!", info: "i" };
   $("checks").innerHTML = checks(s).map(c => `<li><span class="mark ${c.level}">${ICON[c.level]}</span>
       <span><span class="what">${c.what}</span><br><span class="why">${c.why}</span></span></li>`).join("");
 
-  const hist = s.history || [];
-  chart($("chart-power"), [{ data: hist.map(p => p.solar_w), colour: "var(--solar)" },
-                           { data: hist.map(p => p.load_w), colour: "var(--load)" }]);
-  chart($("chart-soc"), [{ data: hist.map(p => p.soc), colour: "var(--batt)" }], 100);
+  lastState = s;
+  drawDay();
 
-  // the inverter counts all day whether or not this dashboard ran, so prefer its figures
-  const dly = s.daily || {}, own = dly.today_solar_wh !== undefined;
-  // each source can miss part of the day (dashboard off, inverter clock reset); take the fuller one
-  const best = (a, b) => Math.max(a || 0, b || 0);
-  const rows = [["Solar made", best(own && dly.today_solar_wh, s.energy_today.solar_wh), "var(--solar-ink)"],
-                ["House used", best(own && dly.today_load_wh, s.energy_today.load_wh), "var(--load-ink)"],
-                ["Taken from the grid", s.energy_today.grid_wh, "var(--grid-ink)"],
-                ["Solar this month", dly.month_solar_wh || 0, "var(--solar-ink)"]];
-  $("today").innerHTML = rows.map(([label, wh, c]) => {
-    const [v, u] = energy(wh);
-    return `<div class="stat"><span>${label}</span><span style="color:${c}"><b>${v}</b><span class="u">${u}</span></span></div>`;
-  }).join("") + `<p class="small">Whichever is more complete: the inverter's own daily counter or
-      what's been recorded here. Grid use is only measured here.</p>`;
+  // measured here from every reading (the ESP32 fills any gaps), so all rows share one source
+  const dly = s.daily || {}, et = s.energy_today;
+  const gridH = et.grid_on_h || 0;
+  const rows = [["Solar made", energy(et.solar_wh), "var(--solar-ink)"],
+                ["House used", energy(et.load_wh), "var(--load-ink)"],
+                ["Taken from the grid", energy(et.grid_wh), "var(--grid-ink)"],
+                ["Grid was on", [gridH < 1 ? Math.round(gridH * 60) : gridH.toFixed(1),
+                  `${gridH < 1 ? "min" : "h"} of ${((Date.now() - new Date().setHours(0, 0, 0, 0)) / 3.6e6).toFixed(1)} h today`], "var(--grid-ink)"]];
+  $("today").innerHTML = rows.map(([label, [v, u], c]) =>
+    `<div class="stat"><span>${label}</span><span style="color:${c}"><b>${v}</b><span class="u">${u}</span></span></div>`
+  ).join("") + `<p class="small">Measured here from every reading since midnight.` +
+    (dly.today_solar_wh !== undefined ? ` The inverter's own counter says ${energy(dly.today_solar_wh).join(" ")} solar and
+      ${energy(dly.today_load_wh).join(" ")} used — it counts differently, and the 14-day chart below uses its figures.` : "") + `</p>`;
 
   dayChart($("chart-days"), dly.days || []);
   const daysWithData = (dly.days || []).filter(d => d.solar_wh || d.load_wh).length;
   $("day-month").textContent = (dly.month_label || "") +
     (daysWithData && daysWithData < 4 ? " · fills in day by day since the inverter's clock was corrected" : "");
 
-  const EV = { grid: "var(--grid)", mode: "var(--load)", charge: "var(--batt)", discharge: "var(--solar)", monitor: "var(--faint)" };
-  const evs = s.events || [];
+  const EV = { grid: "var(--grid)", charge: "var(--batt)", discharge: "var(--batt)", monitor: "var(--faint)", warning: "var(--warn)" };
+  const evColour = e => e.kind === "mode" ? (/battery/i.test(e.text) ? "var(--batt)" : "var(--grid)") : EV[e.kind] || "var(--faint)";
+  // newest first; a run of "Monitoring started" (dashboard restarts) shows once
+  const evs = (s.events || []).filter((e, i, a) => !(e.kind === "monitor" && e.text === "Monitoring started"
+      && a[i - 1] && a[i - 1].kind === "monitor" && a[i - 1].text === "Monitoring started"))
+    .map(e => ({ ...e, text: e.text.replace("Switched to Line / grid", "Switched to grid").replace("Switched to Battery", "Switched to battery") }));
   $("events").innerHTML = evs.length ? evs.map(e => {
     const d = new Date(e.timestamp), today = d.toDateString() === new Date().toDateString();
     const when = (today ? "" : d.toLocaleDateString(undefined, { day: "numeric", month: "short" }) + " ") + d.toTimeString().slice(0, 5);
-    return `<li><span class="when">${when}</span><span class="kdot" style="background:${EV[e.kind] || "var(--faint)"}"></span><span>${e.text}</span></li>`;
+    return `<li><span class="when">${when}</span><span class="kdot" style="background:${evColour(e)}"></span><span>${e.text}</span></li>`;
   }).join("") : `<li class="why">Nothing has changed yet.</li>`;
 
   $("doing").innerHTML = (s.status_flags || []).map(f => `<li><span class="yn ${f.on ? "on" : ""}">${f.on ? "YES" : "NO"}</span>
@@ -564,7 +668,9 @@ function render(s) {
     ["Model", g.model || "—", "As the inverter reports itself (QMN)."],
     ["Serial · firmware", `${g.serial || "—"} · ${(g.firmware || "").replace("VERFW:", "")}`, "Some firmware returns 24 live fields instead of the usual 21; both work."],
     ["Output priority", v(r, "output_source_priority"), "Where the house gets power first."],
-    ["Charger priority", v(r, "charger_source_priority"), "What's allowed to charge the battery."],
+    ["Charger priority", v(r, "charger_source_priority"), "What's allowed to charge the battery. Solar first: solar charges first, and on grid the grid adds whatever solar can't supply."],
+    ["Switch points (12 / 13 / 29)", s.config?.battery_return_percent ? `${s.config.battery_reserve_percent}% / ${s.config.battery_return_percent}% / ${s.config.battery_cutoff_percent}%` : "—",
+      "To grid / back to battery / blackout floor. Set on the screen — the inverter doesn't report these, so they're copied into config.json."],
     ["Battery type", v(r, "battery_type"), "With a lithium BMS link, the battery sets voltages and charge current itself."],
     ["Max charge current", v(r, "max_charge_current"), "Set by the BMS — it lowers this as the battery fills."],
     ["Stored bulk / float", `${v(r, "battery_bulk_voltage")} / ${v(r, "battery_float_voltage")}`, `Old stored values. In BMS mode the battery's own ${v(b, "bms_bulk_voltage") !== "—" ? (b.bms_bulk_voltage.value / 10).toFixed(1) + " V" : "values"} apply.`],
@@ -588,6 +694,101 @@ function freshness() {
   $("updated").textContent = age < 3 ? "Updated just now" : `Updated ${age < 60 ? age + " s" : Math.round(age / 60) + " min"} ago`;
   if (age > 30) $("conn-dot").className = "dot warn";
 }
+
+// ---- grid quality ----
+let gqHours = 24;
+function gqChart(el, b, key, lo, hi, band, fmt) {
+  const h = +el.getAttribute("viewBox").split(" ")[3], w = fit(el, h), pad = { l: 44, r: 8, t: 8, b: 20 };
+  const iw = w - pad.l - pad.r, ih = h - pad.t - pad.b, n = b.length;
+  const x = i => pad.l + (i + 0.5) / n * iw;
+  const y = v => pad.t + ih - (Math.max(lo, Math.min(hi, v)) - lo) / (hi - lo) * ih;
+  let g = `<rect x="${pad.l}" y="${y(band[1])}" width="${iw}" height="${y(band[0]) - y(band[1])}" fill="var(--good)" fill-opacity=".07"/>`;
+  for (let k = 0; k <= 4; k++) {
+    const val = lo + (hi - lo) * k / 4, yy = y(val);
+    g += `<line x1="${pad.l}" y1="${yy}" x2="${w - pad.r}" y2="${yy}" stroke="var(--line)"/>
+          <text x="${pad.l - 8}" y="${yy + 4}" text-anchor="end" font-size="11" fill="var(--faint)">${fmt(val)}</text>`;
+  }
+  // split into runs so gaps (grid off, no data) break the line
+  let runs = [], cur = [];
+  b.forEach((d, i) => { if (d[key] != null) cur.push(i); else if (cur.length) { runs.push(cur); cur = []; } });
+  if (cur.length) runs.push(cur);
+  for (const r of runs) {
+    if (r.length === 1) { g += `<circle cx="${x(r[0])}" cy="${y(b[r[0]][key])}" r="2" fill="var(--grid)"/>`; continue; }
+    const top = r.map(i => `${x(i).toFixed(1)},${y(b[i][key + "_max"]).toFixed(1)}`);
+    const bot = r.slice().reverse().map(i => `${x(i).toFixed(1)},${y(b[i][key + "_min"]).toFixed(1)}`);
+    g += `<polygon points="${top.join(" ")} ${bot.join(" ")}" fill="var(--grid)" fill-opacity=".16"/>
+          <polyline points="${r.map(i => `${x(i).toFixed(1)},${y(b[i][key]).toFixed(1)}`).join(" ")}" fill="none"
+            stroke="var(--grid)" stroke-width="1.8" stroke-linejoin="round"/>`;
+  }
+  g += timeAxis(b.map(d => d.t), pad, w, h);
+  el.innerHTML = g;
+}
+function gqOn(el, b) {
+  const h = 44, w = fit(el, h), pad = { l: 44, r: 8 }, iw = w - pad.l - pad.r, bw = iw / b.length;
+  el.innerHTML = b.map((d, i) => {
+    const fill = d.on == null ? "var(--soft)" : d.on >= 0.5 ? "var(--grid)" : "var(--bad)";
+    return `<rect x="${(pad.l + i * bw).toFixed(1)}" y="2" width="${(bw + 0.4).toFixed(1)}" height="20" fill="${fill}"
+      fill-opacity="${d.on == null ? 1 : d.on >= 0.5 ? 0.25 + 0.6 * d.on : 0.55}"><title>${d.t}: ${d.on == null ? "no data" : d.on >= 0.5 ? "grid on" : "grid off"}</title></rect>`;
+  }).join("") + `<text x="${pad.l - 8}" y="16" text-anchor="end" font-size="11" fill="var(--faint)">on</text>`
+    + timeAxis(b.map(d => d.t), pad, w, h);
+}
+let lastState = null, day = null, gq = null;
+// 24 h solar/house/battery charts, from the same 5-minute buckets as the grid report
+function drawDay() {
+  if (!day) return;
+  const b = day.buckets, t = b.map(d => d.t), c = lastState?.config || {};
+  chart($("chart-power"), [{ data: b.map(d => d.solar ?? null), colour: "var(--solar)" },
+                           { data: b.map(d => d.load ?? null), colour: "var(--load)" }], null, t);
+  const line = (v, text) => (x, y, pad, w) =>
+    `<line x1="${pad.l}" x2="${w - pad.r}" y1="${y(v)}" y2="${y(v)}" stroke="var(--muted)" stroke-opacity=".5" stroke-dasharray="4 4"/>
+     <text x="${w - pad.r - 4}" y="${y(v) - 4}" text-anchor="end" font-size="11" fill="var(--muted)">${text}</text>`;
+  chart($("chart-soc"), [{ data: b.map(d => d.soc ?? null), colour: "var(--batt)",
+    marks: c.battery_reserve_percent ? [line(c.battery_reserve_percent, `below ${c.battery_reserve_percent}%: grid`),
+                                        line(c.battery_return_percent, `${c.battery_return_percent}%: back to battery`)] : [] }], 100, t);
+  $("soc-legend").innerHTML = "";
+}
+async function gqLoad() {
+  try {
+    if (gqHours !== 24) day = await (await fetch("/api/grid?hours=24")).json();
+    gq = await (await fetch(`/api/grid?hours=${gqHours}`)).json();
+    if (gqHours === 24) day = gq;
+  } catch { return; }
+  drawDay();
+  drawGrid();
+}
+function drawGrid() {
+  if (!gq) return;
+  const g = gq, b = g.buckets, f1 = v => v == null ? "—" : v.toFixed(1);
+  const stat = (big, small) => `<div><b>${big}</b><span>${small}</span></div>`;
+  $("gq-stats").innerHTML = [
+    stat(`${g.grid_on_h} h`, `grid on, of ${g.covered_h} h recorded`),
+    stat(g.cuts, g.cuts === 1 ? "cut" : "cuts"),
+    stat(g.longest_cut_h ? fmtHours(g.longest_cut_h) : "—", "longest cut"),
+    stat(g.v_min == null ? "—" : `${Math.round(g.v_min)}–${Math.round(g.v_max)} V`, `avg ${f1(g.v_avg)} V`),
+    stat(g.low_v_pct == null ? "—" : `${g.low_v_pct}%`, "time below 207 V"),
+    stat(g.hz_min == null ? "—" : `${g.hz_min.toFixed(1)}–${g.hz_max.toFixed(1)}`, "Hz range"),
+  ].join("");
+  gqOn($("gq-on"), b);
+  const vs = b.flatMap(d => d.v_min != null ? [d.v_min, d.v_max] : []);
+  gqChart($("gq-v"), b, "v", Math.min(180, ...vs.map(v => Math.floor(v / 10) * 10)),
+          Math.max(260, ...vs.map(v => Math.ceil(v / 10) * 10)), [207, 253], v => Math.round(v));
+  // stretch to fit the real dips; a fixed 49–51 axis would flatten them
+  // span kept to 2 or 4 Hz so the four gridlines land on round numbers
+  const hzLo = Math.min(49, Math.floor(g.hz_min ?? 49)), hzHi = hzLo + (Math.max(51, Math.ceil(g.hz_max ?? 51)) - hzLo > 2 ? 4 : 2);
+  gqChart($("gq-hz"), b, "hz", hzLo, hzHi, [49.5, 50.5], v => v.toFixed(1));
+  $("gq-note").textContent = g.covered_h < g.hours * 0.9
+    ? `Only ${g.covered_h} of the last ${g.hours} h are recorded so far. Frequency is logged from now on; gaps filled from the ESP32 have voltage but no Hz.`
+    : "Gaps filled from the ESP32 have voltage but no frequency.";
+}
+document.querySelectorAll("#gq-range button").forEach(btn => btn.onclick = () => {
+  document.querySelectorAll("#gq-range button").forEach(x => x.classList.toggle("on", x === btn));
+  gqHours = +btn.dataset.h; gqLoad();
+});
+gqLoad();
+setInterval(gqLoad, 60000);
+let resizeTimer;
+addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => {
+  drawDay(); drawGrid(); if (lastState) dayChart($("chart-days"), lastState.daily?.days || []); }, 150); });
 
 async function tick() {
   try {

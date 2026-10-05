@@ -31,7 +31,10 @@ CSV_KEEP_ROWS = 300_000
 
 CSV_COLUMNS = ["timestamp", "mode", "grid_v", "load_w", "load_pct", "batt_v",
                "batt_soc", "batt_charge_a", "batt_discharge_a", "pv_v", "pv_a",
-               "pv_w", "temp_c"]
+               "pv_w", "temp_c", "grid_hz", "out_v", "load_va", "bms_charge_limit_a"]
+EVENT_MODES = {"L": "grid", "B": "battery"}
+BMS_INTERVAL = 30      # the BMS's moving charge limit; shows when it's holding solar back
+GRID_BUCKET_S = 300    # grid-quality chart resolution
 
 DEFAULT_CONFIG = {
     "battery_kwh": None,          # e.g. 5.12 — enables runtime estimates
@@ -84,19 +87,47 @@ class Poller(threading.Thread):
         self._writes = 0
         self._last_sample = None
         self._prev_event_state = None
+        self._held_load = None
+        self._acc_load = None
+        self._typical_load = None
+        self._gtb = deque(maxlen=12)
+        self._bms_limit = ""
+        self._last_bms = 0
+        self._warn_names = None
+        self._grid_cache = {}
         self._pending_since = {}
         self.daily = {}
         self.events = deque(maxlen=400)
         self.energy = {"date": time.strftime("%Y-%m-%d"), "solar_wh": 0.0,
-                       "load_wh": 0.0, "grid_wh": 0.0}
+                       "load_wh": 0.0, "grid_wh": 0.0, "grid_on_h": 0.0}
         self._load_history()
         self._load_events()
         self._seed_energy()
 
     # -- history ----------------------------------------------------------
+    def _migrate_csv(self):
+        """Rewrite the log under the current header when columns were added;
+        old rows get blanks for the new fields."""
+        try:
+            with open(CSV_PATH, newline="") as fh:
+                header = next(csv.reader(fh), None)
+                if header == CSV_COLUMNS:
+                    return
+                fh.seek(0)
+                rows = list(csv.DictReader(fh))
+        except (OSError, StopIteration):
+            return
+        tmp = CSV_PATH + ".tmp"
+        with open(tmp, "w", newline="") as fh:
+            w = csv.DictWriter(fh, fieldnames=CSV_COLUMNS, extrasaction="ignore")
+            w.writeheader()
+            w.writerows(rows)
+        os.replace(tmp, CSV_PATH)
+
     def _load_history(self):
         if not os.path.exists(CSV_PATH):
             return
+        self._migrate_csv()
         try:
             with open(CSV_PATH, newline="") as fh:
                 rows = list(csv.DictReader(fh))[-HISTORY_POINTS:]
@@ -110,6 +141,7 @@ class Poller(threading.Thread):
                 "soc": num(r.get("batt_soc")),
                 "batt_v": num(r.get("batt_v")),
                 "grid_v": num(r.get("grid_v")),
+                "grid_hz": num(r.get("grid_hz")),
             })
 
     # -- events: the moments things change ---------------------------------
@@ -149,7 +181,7 @@ class Poller(threading.Thread):
             self._note_event("grid", "Grid power reached the inverter" if now["grid"]
                              else "Grid power stopped reaching the inverter (blackout or switch)", ts)
         if now["mode"] != was["mode"]:
-            self._note_event("mode", f"Switched to {MODES.get(mode, mode)}", ts)
+            self._note_event("mode", f"Switched to {EVENT_MODES.get(mode, MODES.get(mode, mode))}", ts)
         # when solar and the house load are close, the battery flickers between a
         # trickle in and a trickle out; only log a change that holds for a minute
         for key, kind, start, stop in (
@@ -166,6 +198,114 @@ class Poller(threading.Thread):
             else:
                 now[key] = was[key]
         self._prev_event_state = now
+
+    def _detect_warnings(self, warn_raw):
+        # "Line fail" is already logged as a grid event
+        names = {w["name"] for w in parse_warnings(warn_raw)} - {"Line fail"}
+        if self._warn_names is not None:
+            for n in sorted(names - self._warn_names):
+                self._note_event("warning", f"Inverter warning: {n}")
+            for n in sorted(self._warn_names - names):
+                self._note_event("warning", f"Warning cleared: {n}")
+        self._warn_names = names
+
+    # -- grid quality: voltage, frequency and on/off over a window ---------------
+    def grid_report(self, hours):
+        hours = max(1, min(hours, 24 * 7))
+        hit = self._grid_cache.get(hours)
+        if hit and time.time() - hit[0] < 60:
+            return hit[1]
+        start = time.time() - hours * 3600
+        since = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(start))
+        rows = []
+        try:
+            with open(CSV_PATH, "rb") as fh:
+                fh.seek(0, os.SEEK_END)
+                # ~100 bytes a row, one row per 5 s, plus slack
+                fh.seek(max(0, fh.tell() - int(hours * 3600 / 5 * 130)))
+                lines = fh.read().decode("utf-8", "replace").splitlines()
+            for r in csv.DictReader(lines[1:], fieldnames=CSV_COLUMNS):
+                if (r["timestamp"] or "") >= since and r["timestamp"][:2] == "20":
+                    rows.append(r)
+        except OSError:
+            pass
+
+        n = int(hours * 3600 // GRID_BUCKET_S)
+        buckets = [{"on": 0, "seen": 0, "v": [], "hz": [], "solar": [], "load": [], "soc": None}
+                   for _ in range(n)]
+        held = None
+        cuts, longest, off_since, prev_on, on_s = 0, 0, None, None, 0.0
+        prev_t = None
+        for r in rows:
+            t = time.mktime(time.strptime(r["timestamp"], "%Y-%m-%dT%H:%M:%S"))
+            i = int((t - start) // GRID_BUCKET_S)
+            if not 0 <= i < n:
+                continue
+            v, hz = num(r["grid_v"]), num(r.get("grid_hz"))
+            if hz < 40:                        # 0 while the grid is down or not logged
+                hz = 0
+            on = v > 50
+            b = buckets[i]
+            b["seen"] += 1
+            # line mode reports 0 W most of the time: carry the last real reading
+            # through the stretch, and skip the sample if there isn't one yet
+            load = num(r["load_w"])
+            if r["mode"] != "L":
+                held = None
+            if r["mode"] == "L" and load == 0:
+                load = held
+            elif load > 0 and r["mode"] == "L":
+                held = load
+            b["solar"].append(num(r["pv_w"]))
+            if load is not None:
+                b["load"].append(load)
+            b["soc"] = num(r["batt_soc"])
+            if on:
+                b["on"] += 1
+                b["v"].append(v)
+                if hz:
+                    b["hz"].append(hz)
+            if prev_t is not None and t - prev_t < 120 and prev_on:
+                on_s += t - prev_t
+            if prev_on and not on:
+                cuts += 1
+                off_since = t
+            elif on and prev_on is False and off_since:
+                longest = max(longest, t - off_since)
+                off_since = None
+            prev_on, prev_t = on, t
+        if off_since and prev_t:
+            longest = max(longest, prev_t - off_since)
+
+        out = []
+        for i, b in enumerate(buckets):
+            item = {"t": time.strftime("%H:%M", time.localtime(start + i * GRID_BUCKET_S)),
+                    "on": round(b["on"] / b["seen"], 2) if b["seen"] else None}
+            if b["v"]:
+                item.update(v_min=min(b["v"]), v_max=max(b["v"]),
+                            v=round(sum(b["v"]) / len(b["v"]), 1))
+            if b["hz"]:
+                item.update(hz_min=min(b["hz"]), hz_max=max(b["hz"]),
+                            hz=round(sum(b["hz"]) / len(b["hz"]), 2))
+            if b["seen"]:
+                item.update(solar=round(sum(b["solar"]) / len(b["solar"])),
+                            load=round(sum(b["load"]) / len(b["load"])) if b["load"] else None, soc=b["soc"])
+            out.append(item)
+        vs = [v for b in buckets for v in b["v"]]
+        loads = [x for b in buckets for x in b["load"]]
+        hzs = [h for b in buckets for h in b["hz"]]
+        report = {
+            "hours": hours, "bucket_s": GRID_BUCKET_S, "buckets": out,
+            "covered_h": round(sum(1 for b in buckets if b["seen"]) * GRID_BUCKET_S / 3600, 1),
+            "grid_on_h": round(on_s / 3600, 1), "cuts": cuts, "longest_cut_h": round(longest / 3600, 1),
+            "v_min": min(vs) if vs else None, "v_max": max(vs) if vs else None,
+            "v_avg": round(sum(vs) / len(vs), 1) if vs else None,
+            "low_v_pct": round(100 * sum(1 for v in vs if v < 207) / len(vs)) if vs else None,
+            "hz_min": min(hzs) if hzs else None, "hz_max": max(hzs) if hzs else None,
+            "load_avg_w": sum(loads) / len(loads) if loads else None,
+        }
+        self._grid_cache[hours] = (time.time(), report)
+        return report
 
     # -- the inverter's own day-by-day counters -----------------------------
     def _poll_daily(self, inv):
@@ -231,17 +371,33 @@ class Poller(threading.Thread):
         if not dt:
             return
         solar, load = num(row.get("pv_w")), num(row.get("load_w"))
+        load = self._hold_load(row, load, a)
         self.energy["solar_wh"] += solar * dt
         self.energy["load_wh"] += load * dt
         if num(row.get("grid_v")) > 50:
+            self.energy["grid_on_h"] = self.energy.get("grid_on_h", 0.0) + dt
+        # the grid only supplies anything in line mode: the house, plus whatever
+        # the battery takes beyond what solar gives
+        if row.get("mode") == "L":
             batt_w = num(row.get("batt_v")) * (num(row.get("batt_charge_a"))
                                                - num(row.get("batt_discharge_a")))
-            self.energy["grid_wh"] += max(0.0, load - solar + batt_w) * dt
+            self.energy["grid_wh"] += (load + max(0.0, batt_w - solar)) * dt
+
+    def _hold_load(self, row, load, t):
+        """Line mode reports 0 W most of the time at light load; carry the last
+        real reading through the line-mode stretch."""
+        if row.get("mode") != "L":
+            self._acc_load = None
+            return load
+        if load == 0:
+            return self._acc_load or 0.0
+        self._acc_load = load
+        return load
 
     def _roll_energy(self, row):
         today = row["timestamp"][:10]
         if self.energy["date"] != today:
-            self.energy = {"date": today, "solar_wh": 0.0, "load_wh": 0.0, "grid_wh": 0.0}
+            self.energy = {"date": today, "solar_wh": 0.0, "load_wh": 0.0, "grid_wh": 0.0, "grid_on_h": 0.0}
             self._last_sample = None
         if self._last_sample is not None:
             self._accumulate(self._last_sample, row["timestamp"])
@@ -352,6 +508,12 @@ class Poller(threading.Thread):
         s = {k: v["value"] for k, v in parse(QPIGS, raw).items()}
         mode = (inv.query("QMOD") or "?").strip()
         warn_raw = inv.query("QPIWS") or ""
+        if time.time() - self._last_bms > BMS_INTERVAL:
+            self._last_bms = time.time()
+            b = inv.query("QBMS")
+            if b:
+                self._bms_limit = str(int(num(parse(QBMS, b)["bms_max_charge_current"]["value"])))
+        self._detect_warnings(warn_raw)
 
         stamp = time.strftime("%Y-%m-%dT%H:%M:%S")
         row = {
@@ -363,8 +525,11 @@ class Poller(threading.Thread):
             "batt_discharge_a": s.get("battery_discharge_current"),
             "pv_v": s.get("pv_voltage"), "pv_a": s.get("pv_current"),
             "pv_w": s.get("pv_charging_power"), "temp_c": s.get("heatsink_temp"),
+            "grid_hz": s.get("grid_frequency"), "out_v": s.get("ac_out_voltage"),
+            "load_va": s.get("ac_out_va"), "bms_charge_limit_a": self._bms_limit,
         }
         self._ingest(row)
+        self._typical_load = self.grid_report(24).get("load_avg_w")
         with self.lock:
             self.state = self._derive(s, mode, warn_raw, list(self.history))
 
@@ -377,7 +542,8 @@ class Poller(threading.Thread):
         with self.lock:
             self.history.append({"t": row["timestamp"], "solar_w": num(row["pv_w"]),
                                  "load_w": num(row["load_w"]), "soc": num(row["batt_soc"]),
-                                 "batt_v": num(row["batt_v"]), "grid_v": num(row["grid_v"])})
+                                 "batt_v": num(row["batt_v"]), "grid_v": num(row["grid_v"]),
+                                 "grid_hz": num(row.get("grid_hz"))})
 
     # -- backfill from the ESP32's own log ------------------------------------
     def _bridge_sync(self, inv):
@@ -426,7 +592,7 @@ class Poller(threading.Thread):
                 "batt_v": f"{int(r['batt_v100']) / 100:.2f}", "batt_soc": r["soc"],
                 "batt_charge_a": r["charge_a"], "batt_discharge_a": r["discharge_a"],
                 "pv_v": f"{int(r['pv_v10']) / 10:.1f}", "pv_a": f"{int(r['pv_a10']) / 10:.1f}",
-                "pv_w": r["pv_w"], "temp_c": r["temp_c"],
+                "pv_w": r["pv_w"], "temp_c": r["temp_c"], "load_va": r["load_va"],
             }
             if self._prev_event_state is None:   # don't log "monitoring started" mid-gap
                 self._prev_event_state = {"grid": num(row["grid_v"]) > 50, "mode": row["mode"],
@@ -457,6 +623,14 @@ class Poller(threading.Thread):
         solar_w = num(s.get("pv_charging_power"))
         load_w = num(s.get("ac_out_w"))
         load_va = num(s.get("ac_out_va"))
+        # in line mode the inverter's output meter reads 0/0 most of the time at
+        # light loads; carry the last real value through the line-mode stretch
+        if mode != "L":
+            self._held_load = None
+        elif load_va == 0 and self._held_load:
+            load_w, load_va = self._held_load
+        elif load_va > 0:
+            self._held_load = (load_w, load_va)
         grid_v = num(s.get("grid_voltage"))
         batt_v = num(s.get("battery_voltage"))
         soc = num(s.get("battery_capacity"))
@@ -470,6 +644,17 @@ class Poller(threading.Thread):
         # the grid only feeds the house in line mode; otherwise this is rounding noise
         grid_w = max(0.0, load_w - solar_w + battery_w) if grid_on and mode == "L" else 0.0
 
+        # in line mode the house runs straight off the grid and solar only charges the
+        # battery, so anything the battery takes beyond solar came from the grid
+        # battery current is whole amps (~53 W steps), so average over ~1 min
+        if mode == "L":
+            self._gtb.append(battery_w - solar_w)
+        else:
+            self._gtb.clear()
+        grid_to_batt_w = max(0.0, sum(self._gtb) / len(self._gtb)) if self._gtb else 0.0
+        if mode == "L":
+            grid_w = load_w + grid_to_batt_w
+
         if charge_a > 0 and discharge_a == 0:
             batt_dir = "charging"
         elif discharge_a > 0:
@@ -477,7 +662,13 @@ class Poller(threading.Thread):
         else:
             batt_dir = "idle"
 
-        runtime_hours = None
+        # in line mode SBU hands back to the battery at program 13, so that's where grid charging ends
+        charge_target = cfg.get("battery_return_percent", 100) if mode == "L" else 100
+        runtime_hours = blackout_hours = None
+        if cfg.get("battery_kwh") and self._typical_load:
+            # how long the battery would carry the house if the grid cut right now
+            usable_cut = cfg["battery_kwh"] * max(0.0, soc - cfg.get("battery_cutoff_percent", 10)) / 100
+            blackout_hours = usable_cut * 1000 / self._typical_load
         if cfg.get("battery_kwh"):
             # with grid available it hands over at program 12; in a blackout it runs to program 29
             floor = cfg["battery_reserve_percent"] if grid_on else cfg.get("battery_cutoff_percent", 10)
@@ -485,8 +676,8 @@ class Poller(threading.Thread):
             if batt_dir == "discharging" and abs(battery_w) > 10:
                 runtime_hours = usable * 1000 / abs(battery_w)
             elif batt_dir == "charging" and battery_w > 10:
-                to_full = cfg["battery_kwh"] * max(0.0, 100 - soc) / 100
-                runtime_hours = -to_full * 1000 / battery_w   # negative = time to full
+                to_go = cfg["battery_kwh"] * max(0.0, charge_target - soc) / 100
+                runtime_hours = -to_go * 1000 / battery_w   # negative = time to charge_target
 
         rated_va = num((self.slow.get("rating") or {}).get("ac_out_rating_va", {}).get("value"), 6000)
         # everything the inverter draws that never reaches the output: its own
@@ -506,14 +697,15 @@ class Poller(threading.Thread):
             "daily": dict(self.daily),
             "events": list(self.events)[-40:][::-1],
             "mode": mode,
-            "mode_text": MODES.get(mode, mode),
+            "mode_text": "On grid" if mode == "L" else MODES.get(mode, mode),
             "solar_w": solar_w,
             "load_w": load_w,
             "load_va": load_va,
-            "load_percent": num(s.get("load_percent")),
+            "load_percent": num(s.get("load_percent")) or int(load_va / rated_va * 100),
             "grid_v": grid_v,
             "grid_on": grid_on,
             "grid_w": round(grid_w),
+            "grid_to_batt_w": round(grid_to_batt_w),
             "battery_v": batt_v,
             "battery_soc": soc,
             "battery_w": battery_w,
@@ -524,11 +716,14 @@ class Poller(threading.Thread):
             "pv_a": num(s.get("pv_current")),
             "temp_c": temp,
             "runtime_hours": runtime_hours,
+            "charge_target": charge_target,
+            "blackout_hours": blackout_hours,
+            "typical_load_w": round(self._typical_load) if self._typical_load else None,
             "warnings": parse_warnings(warn_raw),
             "raw": s,
             "history": history[-360:],
             "slow": self.slow,
-            "config": cfg,
+            "config": {k: v for k, v in cfg.items() if k != "bridge_token"},
         }
 
     def snapshot(self):
@@ -562,6 +757,13 @@ class Handler(BaseHTTPRequestHandler):
                 reply = self.poller.ask(cmd)
             self._send(200, json.dumps({"cmd": cmd, "reply": reply}).encode(),
                        "application/json")
+        elif self.path.startswith("/api/grid"):
+            from urllib.parse import parse_qs, urlparse
+            try:
+                hours = int((parse_qs(urlparse(self.path).query).get("hours") or ["24"])[0])
+            except ValueError:
+                hours = 24
+            self._send(200, json.dumps(self.poller.grid_report(hours)).encode(), "application/json")
         elif self.path.startswith("/api/state"):
             body = json.dumps(self.poller.snapshot()).encode()
             self._send(200, body, "application/json")

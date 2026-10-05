@@ -87,8 +87,10 @@ Only one program can hold the USB port at a time, so stop the dashboard before r
 ## What you get
 
 - **One sentence on top** saying what's happening: *"Running on solar and battery — the grid is ready as backup."*
-- **Live tiles and a flow diagram**: solar, house, battery, grid; moving dashes show where power actually flows.
-- **Battery**: charge, kWh stored, and *about how long until the grid takes over*.
+- **Live tiles and a flow diagram**: solar, house, battery, grid, coloured by where the power comes from (on grid it shows the grid feeding the house and solar charging the battery, plus any grid top-up).
+- **Battery**: charge, kWh stored, time until the grid takes over or until it's refilled, and *how long it would last if the grid cut right now*.
+- **Grid quality**: when the grid was on, cuts, voltage and frequency over 24 h / 3 days / 7 days.
+- **24-hour charts** of solar vs house and battery level, with the switch points marked. Works on a phone.
 - **Health checks** in plain words, not fault codes.
 - **History**: every reading to `history.csv`, every change (grid in/out, charging started…) to `events.csv`, and the inverter's own 14-day energy record.
 - **Every field explained** and labelled *confirmed*, *spec* or *unverified*.
