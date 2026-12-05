@@ -60,6 +60,24 @@ All reads are `Q…` commands. Setting changes start with `P`, `M`, `D` or `F`; 
 | `QOPPT`/`QCHPT` | First 24 values are hourly slots | Match the priorities in `QPIRI` |
 | Battery type `8` | Lithium with a BMS link (*LIb*) | `QBMS` answers, SOC and charge limit sync |
 
+## Device notes: RCT Axpert VM1 1K 12V
+
+Captured from an `RCT-AXVM1-1K12V` (PI30, main firmware `VERFW:00009.52`,
+secondary `VERFW2:00003.39`, USB HID `0665:5161`).
+
+| Observation | Detail |
+|---|---|
+| `QPIGS` length | 21 fields — no feed-to-grid extension |
+| `QPIRI` parallel field | `-` (single unit; not an integer) |
+| Battery type | `2` = User-defined, with 13.8 V bulk and 13.8 V float |
+| Charge limits | 10 A AC / 20 A total |
+| Unsupported queries | `QSID`, `QLCD`, `QDS`, `QMCHGCR`, `QMUCHGCR` answer `(NAKss` |
+
+With **no AC input** the signature is consistent across three queries:
+`QMOD` = `B` (battery), `QPIWS` bit 5 = line fail, and `QPIGS` reports grid
+≈ `001.0 V / 00.0 Hz` while the output is `228 V / 50 Hz`. The raw frames for
+this state are in `captures/rct-axpert-vm1-1k.txt`.
+
 ## Gotchas
 
 - **Energy history follows the inverter's clock.** `QED20260816` returns nothing if the inverter thinks it's 2027. Read `QT` first and build dates from that (the dashboard does). After correcting the clock, older days stay filed under the old dates.
