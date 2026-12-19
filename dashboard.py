@@ -7,7 +7,8 @@ Local web dashboard for the Axpert inverter. Nothing leaves this machine.
 One process at a time can hold the USB device, so stop this before running
 axpert.py by hand (or just use the dashboard's own raw view).
 """
-import csv, datetime, json, os, threading, time
+import bisect, csv, datetime, json, os, socket, subprocess, threading, time, urllib.request
+from urllib.parse import urlsplit
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -20,6 +21,83 @@ CSV_PATH = os.path.join(HERE, "history.csv")
 EVENTS_PATH = os.path.join(HERE, "events.csv")
 BRIDGE_STATE_PATH = os.path.join(HERE, "bridge_state.json")
 CONFIG_PATH = os.path.join(HERE, "config.json")
+BRIDGE_IP_PATH = os.path.join(HERE, "bridge_ip.txt")
+
+
+def _is_bridge(ip):
+    try:
+        with urllib.request.urlopen(f"http://{ip}/status", timeout=2) as r:
+            return "history_slots" in r.read(4096).decode("utf-8", "replace")
+    except Exception:
+        return False
+
+
+_last_scan = 0.0
+
+
+def _scan_for_bridge():
+    """Routers hand out new addresses when they restart; look for the ESP32 on
+    our own network. At most once a minute: it probes every address."""
+    global _last_scan
+    if time.time() - _last_scan < 60:
+        return None
+    _last_scan = time.time()
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("192.0.2.1", 9))   # picks the LAN interface; sends nothing
+            mine = s.getsockname()[0]
+    except OSError:
+        return None
+    base = mine.rsplit(".", 1)[0]
+    found = []
+
+    def probe(n):
+        ip = f"{base}.{n}"
+        if ip != mine and not found and _is_bridge(ip):
+            found.append(ip)
+    threads = [threading.Thread(target=probe, args=(n,), daemon=True) for n in range(1, 255)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(3)
+    return found[0] if found else None
+
+
+def resolve_bridge(url):
+    """Find the ESP32: by name, then the configured or last known address, then
+    by scanning the network. The system resolver sometimes stops answering for
+    .local names while avahi still can."""
+    if not url:
+        return url
+    host = urlsplit(url).hostname or ""
+    candidates = []
+    if host.endswith(".local"):
+        try:
+            candidates.append(socket.gethostbyname(host))
+        except OSError:
+            try:
+                out = subprocess.run(["avahi-resolve", "-4", "-n", host], capture_output=True,
+                                     text=True, timeout=6).stdout.split()
+                if len(out) == 2:
+                    candidates.append(out[1])
+            except (OSError, subprocess.SubprocessError):
+                pass
+    else:
+        candidates.append(host)
+    try:
+        with open(BRIDGE_IP_PATH) as fh:
+            candidates.append(fh.read().strip())
+    except OSError:
+        pass
+    ip = next((c for c in dict.fromkeys(candidates) if c and _is_bridge(c)), None) or _scan_for_bridge()
+    if not ip:
+        return url
+    try:
+        with open(BRIDGE_IP_PATH, "w") as fh:
+            fh.write(ip)
+    except OSError:
+        pass
+    return url.replace(host, ip, 1)
 
 FAST_INTERVAL = 5      # live stats
 SLOW_INTERVAL = 120    # settings, BMS, energy counters
@@ -210,6 +288,104 @@ class Poller(threading.Thread):
         self._warn_names = names
 
     # -- grid quality: voltage, frequency and on/off over a window ---------------
+    def outage_report(self, days):
+        """When the grid was on, off, or unknown (no readings), plus the cuts,
+        per-day totals and how often each hour of the day is cut."""
+        days = max(1, min(days, 60))
+        hit = self._grid_cache.get(("out", days))
+        if hit and time.time() - hit[0] < 120:
+            return hit[1]
+        now = time.time()
+        d0 = datetime.datetime.now().replace(hour=0, minute=0, second=0, microsecond=0) \
+            - datetime.timedelta(days=days - 1)
+        start = d0.timestamp()
+        since = d0.strftime("%Y-%m-%dT%H:%M:%S")
+        segs = []                       # [start, end, "on" | "off" | "unknown"]
+
+        def add(a, b, st):
+            if b <= a:
+                return
+            if segs and segs[-1][2] == st and abs(segs[-1][1] - a) < 1:
+                segs[-1][1] = b
+            else:
+                segs.append([a, b, st])
+
+        prev_t, prev_st = start, "unknown"
+        try:
+            with open(CSV_PATH, "rb") as fh:
+                fh.seek(0, os.SEEK_END)
+                fh.seek(max(0, fh.tell() - int((now - start) / 5 * 140)))
+                lines = fh.read().decode("utf-8", "replace").splitlines()
+            for r in csv.DictReader(lines[1:], fieldnames=CSV_COLUMNS):
+                ts = r["timestamp"] or ""
+                if ts < since or ts[:2] != "20":
+                    continue
+                try:
+                    t = time.mktime(time.strptime(ts, "%Y-%m-%dT%H:%M:%S"))
+                except ValueError:
+                    continue
+                st = "on" if num(r["grid_v"]) > 50 else "off"
+                # a reading stands for the time until the next one, unless the
+                # gap is long enough that we really don't know
+                if t - prev_t > 120:
+                    add(prev_t, prev_t + (60 if prev_st != "unknown" else 0), prev_st)
+                    add(segs[-1][1] if segs else prev_t, t, "unknown")
+                else:
+                    add(prev_t, t, prev_st)
+                prev_t, prev_st = t, st
+        except OSError:
+            pass
+        add(prev_t, min(now, prev_t + 120), prev_st)
+        if now - prev_t > 120:
+            add(prev_t + 120, now, "unknown")
+
+        # blips under a minute aren't cuts
+        for sg in segs:
+            if sg[2] == "off" and sg[1] - sg[0] < 60:
+                sg[2] = "on"
+        merged = []
+        for sg in segs:
+            if merged and merged[-1][2] == sg[2]:
+                merged[-1][1] = sg[1]
+            else:
+                merged.append(list(sg))
+        segs = merged
+
+        cuts = [{"start": a, "end": b, "min": round((b - a) / 60),
+                 "ongoing": i == len(segs) - 1 and now - b < 180}
+                for i, (a, b, st) in enumerate(segs) if st == "off"]
+        per_day, hour_off, hour_known = {}, [0.0] * 24, [0.0] * 24
+        for a, b, st in segs:
+            t = a
+            while t < b:                   # walk the segment hour by hour
+                lt = time.localtime(t)
+                nxt = min(b, time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, lt.tm_hour + 1, 0, 0, 0, 0, -1)))
+                key = time.strftime("%Y-%m-%d", lt)
+                d = per_day.setdefault(key, {"date": key, "on_h": 0.0, "off_h": 0.0, "unknown_h": 0.0, "cuts": 0})
+                d[st + "_h"] += (nxt - t) / 3600
+                if st != "unknown":
+                    hour_known[lt.tm_hour] += nxt - t
+                    if st == "off":
+                        hour_off[lt.tm_hour] += nxt - t
+                t = nxt
+        for c in cuts:
+            k = time.strftime("%Y-%m-%d", time.localtime(c["start"]))
+            if k in per_day:
+                per_day[k]["cuts"] += 1
+        fmt = lambda t: time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(t))
+        last = segs[-1] if segs else None
+        report = {
+            "days": days, "now": fmt(now), "start": fmt(start),
+            "segments": [[fmt(a), fmt(b), st] for a, b, st in segs],
+            "cuts": [{**c, "start": fmt(c["start"]), "end": fmt(c["end"])} for c in cuts],
+            "per_day": [{**d, **{k: round(d[k], 2) for k in ("on_h", "off_h", "unknown_h")}}
+                        for d in sorted(per_day.values(), key=lambda d: d["date"])],
+            "hour_off": [round(o / k, 3) if k > 1800 else None for o, k in zip(hour_off, hour_known)],
+            "current": {"state": last[2], "since": fmt(last[0])} if last else None,
+        }
+        self._grid_cache[("out", days)] = (time.time(), report)
+        return report
+
     def grid_report(self, hours):
         hours = max(1, min(hours, 24 * 7))
         hit = self._grid_cache.get(hours)
@@ -435,19 +611,29 @@ class Poller(threading.Thread):
         return self.inv.query(cmd) if self.inv else None
 
     def run(self):
-        last_slow = last_daily = 0.0
+        last_slow = last_daily = last_poll = last_sync_try = 0.0
+        sync_due = False
         while True:
             try:
                 with self.lock_device:
-                    if self.inv is None:
-                        self.inv = open_inverter(self.config.get("bridge_url"),
+                    fresh = self.inv is None
+                    if fresh:
+                        self.inv = open_inverter(resolve_bridge(self.config.get("bridge_url")),
                                                  self.config.get("bridge_token"))
-                        if isinstance(self.inv, NetInverter):
-                            try:
-                                self._bridge_sync(self.inv)
-                            except Exception as e:   # never let backfill block live readings
-                                print(f"backfill from ESP32 skipped: {e}", flush=True)
+                    # also after the laptop sleeps: the connection still works on
+                    # wake, but the ESP32 kept recording meanwhile
+                    if fresh or time.time() - last_poll > 60:
+                        sync_due = True
+                    # keep retrying until one sync succeeds; a flaky WiFi can cut a page short
+                    if isinstance(self.inv, NetInverter) and sync_due and time.time() - last_sync_try > 30:
+                        last_sync_try = time.time()
+                        try:
+                            self._bridge_sync(self.inv)
+                            sync_due = False
+                        except Exception as e:   # never let backfill block live readings
+                            print(f"backfill from ESP32 failed, will retry: {e}", flush=True)
                     self._poll_fast(self.inv)
+                    last_poll = time.time()
                     if time.time() - last_slow > SLOW_INTERVAL:
                         self._poll_slow(self.inv)
                         last_slow = time.time()
@@ -564,11 +750,11 @@ class Poller(threading.Thread):
 
         rows = []
         while True:
-            page = inv.history(since, 2000)
+            page = inv.history(since, 500)
             rows += page
             if page:
                 since = int(page[-1]["seq"])
-            if len(page) < 2000:
+            if len(page) < 500:
                 break
 
         # records made before the ESP32 knew the time borrow it from a later
@@ -578,14 +764,12 @@ class Poller(threading.Thread):
             if int(r["unix"]):
                 offset.setdefault(r["boot"], int(r["unix"]) - int(r["uptime"]))
         rated_va = num((self.slow.get("rating") or {}).get("ac_out_rating_va", {}).get("value"), 6000)
-        last_ts, added = self._last_csv_timestamp(), 0
+        last_ts, added, late = self._last_csv_timestamp(), 0, []
         for r in rows:
             unix = int(r["unix"]) or (offset[r["boot"]] + int(r["uptime"]) if r["boot"] in offset else 0)
             if not unix:
                 continue
             ts = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(unix))
-            if ts <= last_ts:
-                continue                  # this dashboard already recorded that moment live
             row = {
                 "timestamp": ts, "mode": r["mode"], "grid_v": f"{int(r['grid_v10']) / 10:.1f}",
                 "load_w": r["load_w"], "load_pct": str(int(r["load_va"]) * 100 // int(rated_va)),
@@ -594,6 +778,9 @@ class Poller(threading.Thread):
                 "pv_v": f"{int(r['pv_v10']) / 10:.1f}", "pv_a": f"{int(r['pv_a10']) / 10:.1f}",
                 "pv_w": r["pv_w"], "temp_c": r["temp_c"], "load_va": r["load_va"],
             }
+            if ts <= last_ts:
+                late.append(row)          # older than live data: may fill a hole behind it
+                continue
             if self._prev_event_state is None:   # don't log "monitoring started" mid-gap
                 self._prev_event_state = {"grid": num(row["grid_v"]) > 50, "mode": row["mode"],
                                           "charging": num(row["batt_charge_a"]) > 0,
@@ -601,10 +788,46 @@ class Poller(threading.Thread):
             self._ingest(row)
             last_ts, added = ts, added + 1
 
+        added += self._insert_late(late)
         with open(BRIDGE_STATE_PATH, "w") as fh:
             json.dump({"last_seq": since}, fh)
         if added >= 30:   # 5+ minutes; shorter blips are filled silently
             self._note_event("monitor", f"Filled a gap with {added} readings the ESP32 kept on its own")
+
+    def _insert_late(self, late):
+        """Slot ESP32 records into holes in the log that live readings have
+        already moved past. Records within 15 s of an existing row are dupes."""
+        if not late:
+            return 0
+        stamp = lambda t: time.mktime(time.strptime(t, "%Y-%m-%dT%H:%M:%S"))
+        with open(CSV_PATH, newline="") as fh:
+            rows = list(csv.DictReader(fh))
+        first = min(r["timestamp"] for r in late)
+        have = sorted(stamp(r["timestamp"]) for r in rows if r.get("timestamp", "") >= first[:10])
+        fill = []
+        for row in late:
+            t = stamp(row["timestamp"])
+            i = bisect.bisect_left(have, t)
+            if any(0 <= j < len(have) and abs(have[j] - t) <= 15 for j in (i - 1, i)):
+                continue
+            fill.append(row)
+        if not fill:
+            return 0
+        rows = sorted(rows + fill, key=lambda r: r["timestamp"])
+        tmp = CSV_PATH + ".tmp"
+        with open(tmp, "w", newline="") as fh:
+            w = csv.DictWriter(fh, fieldnames=CSV_COLUMNS, extrasaction="ignore")
+            w.writeheader()
+            w.writerows(rows)
+        os.replace(tmp, CSV_PATH)
+        self._grid_cache.clear()          # grid schedule and quality reports were built without it
+        with self.lock:                   # charts and today's totals now include the hole
+            self.history.clear()
+        self._load_history()
+        self.energy = {"date": time.strftime("%Y-%m-%d"), "solar_wh": 0.0, "load_wh": 0.0,
+                       "grid_wh": 0.0, "grid_on_h": 0.0}
+        self._seed_energy()
+        return len(fill)
 
     def _last_csv_timestamp(self):
         try:
@@ -663,7 +886,10 @@ class Poller(threading.Thread):
             batt_dir = "idle"
 
         # in line mode SBU hands back to the battery at program 13, so that's where grid charging ends
-        charge_target = cfg.get("battery_return_percent", 100) if mode == "L" else 100
+        # SBU hands the house back to the battery at program 13; with utility or
+        # solar first the grid stays on and charges to full
+        sbu = (self.slow.get("rating") or {}).get("output_source_priority", {}).get("value") == "2"
+        charge_target = cfg.get("battery_return_percent", 100) if mode == "L" and sbu else 100
         runtime_hours = blackout_hours = None
         if cfg.get("battery_kwh") and self._typical_load:
             # how long the battery would carry the house if the grid cut right now
@@ -717,6 +943,7 @@ class Poller(threading.Thread):
             "temp_c": temp,
             "runtime_hours": runtime_hours,
             "charge_target": charge_target,
+            "sbu": sbu,
             "blackout_hours": blackout_hours,
             "typical_load_w": round(self._typical_load) if self._typical_load else None,
             "warnings": parse_warnings(warn_raw),
@@ -757,6 +984,13 @@ class Handler(BaseHTTPRequestHandler):
                 reply = self.poller.ask(cmd)
             self._send(200, json.dumps({"cmd": cmd, "reply": reply}).encode(),
                        "application/json")
+        elif self.path.startswith("/api/outages"):
+            from urllib.parse import parse_qs, urlparse
+            try:
+                days = int((parse_qs(urlparse(self.path).query).get("days") or ["14"])[0])
+            except ValueError:
+                days = 14
+            self._send(200, json.dumps(self.poller.outage_report(days)).encode(), "application/json")
         elif self.path.startswith("/api/grid"):
             from urllib.parse import parse_qs, urlparse
             try:
@@ -784,7 +1018,8 @@ def main():
     Handler.poller = poller
     port = cfg.get("port", 8765)
     print(f"Inverter dashboard: http://localhost:{port}")
-    ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
+    # "0.0.0.0" opens it to the home network; there's no login, so not to the internet
+    ThreadingHTTPServer((cfg.get("host", "127.0.0.1"), port), Handler).serve_forever()
 
 
 if __name__ == "__main__":

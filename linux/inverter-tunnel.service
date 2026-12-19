@@ -1,0 +1,13 @@
+# Optional. See docs/remote-and-alerts.md. Replace @REPO@ with the repo path.
+[Unit]
+Description=Inverter Cloudflare tunnel for remote access
+After=network-online.target inverter-dashboard.service
+
+[Service]
+ExecStart=@REPO@/venv/bin/python @REPO@/tunnel.py
+WorkingDirectory=@REPO@
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

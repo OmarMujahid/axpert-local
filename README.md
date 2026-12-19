@@ -94,6 +94,10 @@ Only one program can hold the USB port at a time, so stop the dashboard before r
 - **Health checks** in plain words, not fault codes.
 - **History**: every reading to `history.csv`, every change (grid in/out, charging started…) to `events.csv`, and the inverter's own 14-day energy record.
 - **Every field explained** and labelled *confirmed*, *spec* or *unverified*.
+- **Grid forecast**: when the grid is likely back (or the next cut), learned from past cuts at the same time of day.
+- **"Can I run the washing machine now?"**: checks the battery, the current cut and the house load.
+- **Gaps filled automatically**: readings the ESP32 stored while the dashboard was down are pulled in when it comes back.
+- **Optional remote access and Telegram alerts**: see [docs/remote-and-alerts.md](docs/remote-and-alerts.md).
 
 ### Readings are checked, not assumed
 
@@ -108,7 +112,7 @@ Run it on your unit — it's the quickest way to find out whether your firmware 
 ## Safety
 
 - **Read-only by default.** Changing settings goes through one endpoint that needs a token and accepts only output priority, charger priority and the clock. Everything else is refused before it reaches the inverter.
-- **The token travels in plain HTTP.** It protects against accidents on your home network, not a determined attacker on it. Don't expose the dashboard or the ESP32 to the internet.
+- **The token travels in plain HTTP.** It protects against accidents on your home network, not a determined attacker on it. Don't expose the dashboard or the ESP32 to the internet directly; for remote access use the password-protected Worker in [docs/remote-and-alerts.md](docs/remote-and-alerts.md), which only allows reading.
 - **Only touch the inverter's communication ports.** Never open the case.
 - Changing priorities and battery thresholds is covered step by step in [docs/settings-guide.md](docs/settings-guide.md). Wrong battery settings can damage a battery — check your battery's datasheet.
 
@@ -119,6 +123,7 @@ Run it on your unit — it's the quickest way to find out whether your firmware 
 | [docs/esp32-bridge.md](docs/esp32-bridge.md) | Parts, flashing, wireless updates, the bridge's API |
 | [docs/settings-guide.md](docs/settings-guide.md) | Run on solar and battery with automatic grid backup (SBU), screen program by program |
 | [docs/protocol.md](docs/protocol.md) | How the USB/HID transport and PI30 framing work, and what each field was proved to mean |
+| [docs/remote-and-alerts.md](docs/remote-and-alerts.md) | Open the dashboard from anywhere (free Cloudflare tunnel + Worker), Telegram alerts |
 | [docs/troubleshooting.md](docs/troubleshooting.md) | No `/dev/ttyUSB0`, permission errors, board not detected, can't reach the ESP32 |
 
 ## Project layout
@@ -128,6 +133,9 @@ axpert.py          protocol driver + command-line tool (USB or bridge)
 dashboard.py       collector and web server for the dashboard
 dashboard.html     the dashboard page (no external dependencies)
 validate.py        proves field meanings against the live inverter
+tunnel.py          optional: keeps a Cloudflare tunnel up for remote access
+notify.py          optional: Telegram alerts
+worker/            optional: Cloudflare Worker (fixed address, password, offline alerts)
 esp32/             ESP32-S3 bridge firmware (C, ESP-IDF via PlatformIO)
 linux/             installer, udev rule, systemd unit
 tests/             offline protocol tests: python -m unittest discover tests

@@ -1,0 +1,4 @@
+{
+  "worker_url": "https://inverter.YOUR-SUBDOMAIN.workers.dev",
+  "key": "same value as the UPDATE_KEY worker secret"
+}

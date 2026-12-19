@@ -10,7 +10,7 @@ Read a Voltronic/Axpert inverter (Cypress 0665:5161 USB HID) with no cloud.
   axpert.py --bridge http://inverter.local   # read through the ESP32 instead of USB
 """
 import argparse, csv, io, json, os, socket, subprocess, sys, time
-import urllib.error, urllib.parse, urllib.request
+import http.client, urllib.error, urllib.parse, urllib.request
 
 try:
     import hid
@@ -130,7 +130,7 @@ class NetInverter:
                     return r.read()
             except urllib.error.HTTPError as e:   # refusals explain themselves in the body
                 return e.read()
-            except (urllib.error.URLError, OSError):
+            except (urllib.error.URLError, OSError, http.client.HTTPException):
                 # one lost packet on a flaky WiFi shouldn't count as a disconnect
                 if attempt == 2 or method != "GET":
                     raise
@@ -266,8 +266,9 @@ def parse(spec, raw):
 
 QBMS = [
     ("bms_connect", "BMS connection", ""), ("bms_soc", "Battery state of charge", "%"),
-    ("bms_stop_charge", "BMS stop-charge flag", ""), ("bms_stop_discharge", "BMS stop-discharge flag", ""),
-    ("bms_force_charge", "BMS force-charge flag", ""),
+    # order per Voltronic: force-charge, stop-discharge, stop-charge (code 70 = force charge)
+    ("bms_force_charge", "BMS force-charge request", ""), ("bms_stop_discharge", "BMS stop-discharge flag", ""),
+    ("bms_stop_charge", "BMS stop-charge flag", ""),
     ("bms_bulk_voltage", "BMS bulk voltage", "x0.1V"), ("bms_float_voltage", "BMS float voltage", "x0.1V"),
     ("bms_cutoff_voltage", "BMS cut-off voltage", "x0.1V"),
     ("bms_max_charge_current", "BMS max charge current", "A"),

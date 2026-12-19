@@ -15,3 +15,9 @@ esp32/.pio/
 esp32/managed_components/
 esp32/sdkconfig
 esp32/sdkconfig.esp32s3
+bridge_ip.txt
+tunnel.json
+telegram_token
+notify_state.json
+worker/node_modules/
+worker/.wrangler/

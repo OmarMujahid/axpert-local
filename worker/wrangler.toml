@@ -1,0 +1,16 @@
+name = "inverter"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+workers_dev = true
+
+# where the NUC's current tunnel address is kept
+[[kv_namespaces]]
+binding = "TUNNEL"
+id = "YOUR_KV_NAMESPACE_ID"   # npx wrangler kv namespace create TUNNEL
+
+[vars]
+TIMEZONE = "UTC"   # e.g. "Europe/Berlin"
+TELEGRAM_CHAT_ID = ""   # optional, e.g. "-100123..." for offline alerts
+
+[triggers]
+crons = ["*/10 * * * *"]
